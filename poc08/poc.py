@@ -2,35 +2,44 @@
 Contains the implementation of the idea as simple and single script divided into sections.
 """
 
+import argparse
 import json
 import os
 import re
+import sys
+import time
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from string import Template
-from typing import Literal, TypedDict, cast
+from typing import Literal, TypedDict
+from urllib.parse import parse_qsl
 
 import httpx
 from langchain.agents import create_agent
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.tools import tool
-from langchain_ollama import ChatOllama
+from langchain_openai import ChatOpenAI
+from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
 #######################################################################
-# Constants
+# Constants & context
 #######################################################################
-DEBUG = True
-OLLAMA_API_KEY = os.environ.get("OLLAMA_API_KEY")
+DEBUG = False
+GATEWAY_API_KEY = os.environ.get("LLM_GATEWAY_TOKEN")
+GATEWAY_URL = os.environ.get("LLM_GATEWAY_URL")
 DEFAULT_ENCODING = "utf-8"
-OLLAMA_HOST = "https://ollama.com"
 SECURITY_TESTS_FILE = "security_tests.md"
-TRACE_LOG_FILE = "trace.log"
+TRACE_LOG_FILE = "trace.json"
+ASSESSMENT_BASE_REQUEST_FILE = "base_request.txt"
 HTTP_REQUEST_TIMEOUT_IN_SECONDS = 10
-ASSESSMENT_AGENT_MODEL_NAME = ""
+ASSESSMENT_AGENT_MODEL_NAME = "claude-sonnet-4-6"
 ASSESSMENT_AGENT_MODEL_TEMPERATURE = 0.1
 ASSESSMENT_AGENT_MODEL_CALL_TIMEOUT_IN_SECONDS = 240
+ASSESSMENT_REPORT_FILE = "report.md"
+ASSESSMENT_RETRY_COUNT = 3
 
 #######################################################################
 # System and User Prompts
@@ -45,9 +54,10 @@ responses, and record structured findings for downstream validation.
 1. **Scope** — only send requests to the target host. The request tool 
    enforces this hard limit. Never attempt to contact any other host directly.
 
-2. **Coverage** — you must attempt every test provided. You may reorder 
-   freely based on what you observe, but every test must end with a status: 
-   `executed`, `blocked`, or `skipped`.
+2. **Coverage** — you must attempt every test provided. You may reorder
+   freely based on what you observe, but every test must end with a status:
+   `executed` (completed normally) or `error` (blocked, timed out, skipped, or
+   any other failure — set `block_reason` to explain).
 
 3. **No retries** — if a request times out, returns a 429, or fails with a 
    network error, mark the test as `blocked` with the reason and move on 
@@ -63,11 +73,7 @@ responses, and record structured findings for downstream validation.
    and authenticated responses are equivalent when they should differ, or 
    where the anonymous response returns data that should require authentication.
 
-6. **Exploration** — if you identify an additional attack surface not covered 
-   by the test list, add it as an exploratory test and execute it. Tag its 
-   source as `exploratory`.
-
-7. **No assumptions** — do not assume a vulnerability exists without evidence 
+6. **No assumptions** — do not assume a vulnerability exists without evidence 
    from a response. Do not assume a control is in place without 
    testing it.
 
@@ -99,17 +105,17 @@ The Execute node parses this output directly.
 {
   "test_id": "string — identifier from the test definition",
   "test_name": "string — name of the test",
-  "source": "provided | exploratory",
   "auth_mode": "authenticated | anonymous | both",
   "status": "executed | error",
-  "block_reason": "string — only present if status is error",
+  "error_reason": "string — always present - empty string when `status` is not `error` ; explain why (timed out, connection reset, etc.)",
   "requests": [
     {
       "id": 1,
       "timestamp": "ISO 8601 — e.g. 2026-09-19T14:32:07Z",
       "auth_mode_used": "authenticated | anonymous",
       "raw_request": "string — full HTTP request including method, path, headers and body",
-      "raw_response": "string — full HTTP response including status line, headers and body"
+      "raw_response": "string — full HTTP response including status line, headers and body",
+      "error_reason": "string — always present - empty string when the request succeeded"
     }
   ],
   "findings": [
@@ -124,8 +130,8 @@ The Execute node parses this output directly.
 }
 
 Rules for the JSON output:
-- `findings` is always present — empty array if no finding was raised
-- `block_reason` is only present when `status` is `error`
+- `findings` is always present - empty array if no finding was raised
+- `error_reason` is always present - empty string when `status` is not `error`
 - `raw_request` and `raw_response` are plain strings with embedded newlines
 """
 ASSESSMENT_AGENT_USER_PROMPT = """
@@ -147,6 +153,22 @@ Authentication: $authentication_mode
 $test_section_markdown
 """
 
+#######################################################################
+# Utilities functions that need to be
+# customized for the execution context
+#######################################################################
+
+
+def is_in_scope(host: str) -> bool:
+    """
+    Indicate if the provided host is part of the scope of the test
+    """
+    return True
+
+
+def get_access_token() -> tuple[str, str]:
+    return ("Authorization", "Token eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpZCI6MiwiZXhwIjoxODAyNTkzNDMzfQ.umysoP2jHqKLf8OG3F9DSwVFvY2gRYt0gn_V5xXhgZI")
+
 
 #######################################################################
 # Data container used by the program to carry data
@@ -160,7 +182,7 @@ class SecurityTestBaseHttpRequest:
     http_version: str = "HTTP/1.1"
     id: str = str(uuid.uuid4())
     method: str = "GET"
-    headers: dict[str, str] = {}
+    headers: dict[str, str] = field(default_factory=dict)
     body: str = ""
 
     def set_authentication_header(self, header_name: str, header_value: str) -> None:
@@ -221,7 +243,7 @@ class WorkflowState(TypedDict):
 
 
 #######################################################################
-# Data cotnainer used by the model and tools to carry data
+# Data contnainer used by the model and tools to carry data
 #######################################################################
 
 
@@ -231,7 +253,7 @@ class AssessmentRequestExecution(BaseModel):
     auth_mode_used: Literal["authenticated", "anonymous"] = Field(description="Whether the request was sent with a bearer token or as an anonymous call")
     raw_request: str = Field(description="Full HTTP request as a string including method, path, headers and body")
     raw_response: str = Field(description="Full HTTP response as a string including status line, headers and body")
-    error_reason: str = Field(description="Error description if the resquest sending failed. Empty when request was sent successfully")
+    error_reason: str = Field(default="", description="Error description if the request sending failed. Empty when request was sent successfully")
 
 
 class AssessmentFinding(BaseModel):
@@ -245,24 +267,16 @@ class AssessmentFinding(BaseModel):
 class AssessmentTestResult(BaseModel):
     test_id: str = Field(description="Identifier of the test that was run, matching the test registry entry")
     test_name: str = Field(description="Human-readable name of the test, matching the test registry entry")
-    source: Literal["provided", "exploratory"] = Field(description="Origin of the test — from the provided test to perform, or invented by the agent during the run")
     auth_mode: Literal["authenticated", "anonymous", "both"] = Field(description="Auth mode used — 'both' means the test was run twice and responses were compared")
     status: Literal["executed", "error"] = Field(description="Outcome of the test execution")
-    block_reason: str | None = Field(default=None, description="Reason the test could not be executed — only present when status is 'error'")
+    error_reason: str | None = Field(default=None, description="Reason the test could not be executed always present - empty string when 'status' is not 'error'")
     requests: list[AssessmentRequestExecution] = Field(default_factory=list, description="All HTTP requests sent during this test, in sequence order")
     findings: list[AssessmentFinding] = Field(default_factory=list, description="Findings produced by this test, empty if no issues were detected")
 
 
 #######################################################################
-# Utilities functions
+# Utilities functions and classes
 #######################################################################
-
-
-def is_in_scope(host: str) -> bool:
-    """
-    Indicate if the provided host is part of the scope of the test
-    """
-    return True
 
 
 def load_base_request(file_path: str) -> SecurityTestBaseHttpRequest:
@@ -384,18 +398,125 @@ def load_security_tests(file_path: str) -> list[SecurityTest]:
     return tests
 
 
-def get_access_token() -> tuple[str, str]:
-    return ("Authorization", "Bearer ABCDEF")
-
-
 def add_test_to_trace_log(test_data: AssessmentTestResult):
     trace_data = []
     if os.path.exists(TRACE_LOG_FILE):
         with open(TRACE_LOG_FILE, "r", encoding=DEFAULT_ENCODING) as f:
             trace_data = json.load(f)
-    trace_data.append(test_data.model_dump())
+    trace_data.append(json.loads(test_data.model_dump_json()))
     with open(TRACE_LOG_FILE, "w", encoding=DEFAULT_ENCODING) as f:
         json.dump(trace_data, f, indent=2)
+
+
+def _md_code_block(content: str, language: str = "") -> str:
+    """Wrap content in a fenced block using a fence longer than any backtick run inside it."""
+    longest_run = max((len(m) for m in re.findall(r"`+", content)), default=0)
+    fence = "`" * max(3, longest_run + 1)
+    return f"{fence}{language}\n{content}\n{fence}"
+
+
+def workflow_state_to_markdown(state: WorkflowState) -> str:
+    """Serialize a WorkflowState into a markdown report.
+
+    The Authorization header value of the base request is redacted.
+    """
+    severity_order = ["critical", "high", "medium", "low", "info"]
+    base_request = state["base_request"]
+    security_tests = state["security_tests"]
+    all_findings = [(test, finding) for test in security_tests for finding in test["findings"]]
+
+    lines: list[str] = ["# Security Assessment Report", ""]
+    lines.append(f"_Generated on {datetime.now(UTC).isoformat(timespec='seconds')}_")
+    lines.append("")
+
+    # --- Base request ---
+    lines += ["## Base request", ""]
+    lines.append(f"- **Source file:** `{state['base_request_file_name']}`")
+    lines.append(f"- **Target host:** `{base_request.target_host}`")
+    lines.append(f"- **Method:** `{base_request.method}`")
+    lines.append(f"- **Path:** `{base_request.path}`")
+    lines.append("")
+    raw_headers = "\n".join(f"{k}: {'<redacted>' if k.lower() == 'authorization' else v}" for k, v in base_request.headers.items())
+    raw_request = f"{base_request.method} {base_request.path} {base_request.http_version}\n{raw_headers}"
+    if base_request.body:
+        raw_request += f"\n\n{base_request.body}"
+    lines += [_md_code_block(raw_request, "http"), ""]
+
+    # --- Summary ---
+    lines += ["## Summary", ""]
+    lines.append(f"- **Tests:** {len(security_tests)}")
+    for status in ("to_perform", "executed", "error"):
+        lines.append(f"- **{status}:** {sum(1 for t in security_tests if t['status'] == status)}")
+    lines.append(f"- **Findings:** {len(all_findings)}")
+    lines.append("")
+    lines += ["| Severity | Count |", "|---|---|"]
+    for severity in severity_order:
+        lines.append(f"| {severity} | {sum(1 for _, f in all_findings if f['severity'] == severity)} |")
+    lines.append("")
+
+    # --- Tests ---
+    lines += ["## Tests", ""]
+    for test in security_tests:
+        lines += [f"### {test['name']}", ""]
+        lines.append(f"- **ID:** `{test['id']}`")
+        lines.append(f"- **Status:** {test['status']}")
+        lines.append(f"- **Baseline severity:** {test['baseline_severity']}")
+        lines.append(f"- **Authentication mode:** {test['authentication_mode']}")
+        if test["error_details"]:
+            lines.append(f"- **Error details:** {test['error_details']}")
+        lines.append("")
+        if test["what_to_do"]:
+            lines += ["**What to do**", "", test["what_to_do"], ""]
+        if test["what_to_look_for"]:
+            lines += ["**What to look for**", "", test["what_to_look_for"], ""]
+
+        if not test["findings"]:
+            lines += ["_No finding._", ""]
+            continue
+        findings = sorted(test["findings"], key=lambda f: severity_order.index(f["severity"]) if f["severity"] in severity_order else len(severity_order))
+        for finding in findings:
+            lines += [f"#### Finding `{finding['id']}` — {finding['severity']} ({finding['status']})", ""]
+            lines += [finding["reasoning"], ""]
+            for index, (raw_req, raw_resp) in enumerate(finding["http_exchanges"], start=1):
+                lines += [f"**Exchange {index} — request**", "", _md_code_block(raw_req, "http"), ""]
+                lines += [f"**Exchange {index} — response**", "", _md_code_block(raw_resp, "http"), ""]
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+class NodeLoggerCallback(BaseCallbackHandler):
+    def __init__(self, node_names: set):
+        super().__init__()
+        self.node_names = node_names  # the graph's node names
+        self._active_runs = {}
+
+    def on_chain_start(self, serialized, inputs, **kwargs):
+        name = kwargs.get("run_name") or kwargs.get("name", "unknown")
+        if name in self.node_names:
+            run_id = kwargs.get("run_id")
+            name = name.replace("_", " ")
+            name = name.title()
+            self._active_runs[run_id] = name
+            print(f"[{time.strftime('%H:%M:%S')} - {name}] Entering node.")
+
+    def on_chain_end(self, outputs, **kwargs):
+        run_id = kwargs.get("run_id")
+        name = self._active_runs.pop(run_id, "unknown")
+        if name != "unknown":
+            print(f"[{time.strftime('%H:%M:%S')} - {name}] Exit node.")
+
+
+def parse_assessment_model_response(result) -> AssessmentTestResult:
+    json_content_regex = r"\`\`\`(?:json)?\s*(.*?)\s*\`\`\`"
+    if not isinstance(result, dict):
+        raise ValueError(f"Unexpected agent result type: {type(result)}")
+    model_final_response = result["messages"][-1].content
+    # Handle the case when the model added explanation and the json response into code fence
+    # instead of the direct json structure
+    fence = re.search(json_content_regex, model_final_response, re.DOTALL)
+    if fence:
+        model_final_response = fence.group(1).strip()
+    return AssessmentTestResult.model_validate_json(model_final_response)
 
 
 #######################################################################
@@ -445,13 +566,22 @@ def send_http_request(
         raw_request += f"\n\n{body}"
 
     try:
-        with httpx.Client(timeout=HTTP_REQUEST_TIMEOUT_IN_SECONDS, follow_redirects=False) as client:
-            request = client.build_request(
-                method=method.upper(),
-                url=url,
-                headers=req_headers,
-                content=body.encode() if body else None,
-            )
+        with httpx.Client(timeout=HTTP_REQUEST_TIMEOUT_IN_SECONDS, follow_redirects=False, verify=False) as client:
+            content_type = req_headers.get("Content-Type", "")
+            if body and "application/x-www-form-urlencoded" in content_type:
+                request = client.build_request(
+                    method=method.upper(),
+                    url=url,
+                    headers=req_headers,
+                    data=dict(parse_qsl(body)),
+                )
+            else:
+                request = client.build_request(
+                    method=method.upper(),
+                    url=url,
+                    headers=req_headers,
+                    content=body.encode() if body else None,
+                )
             response = client.send(request)
         raw_response = f"HTTP/1.1 {response.status_code} {response.reason_phrase}\n"
         raw_response += "\n".join(f"{k}: {v}" for k, v in response.headers.items())
@@ -472,6 +602,8 @@ def send_http_request(
 
 
 def initialize(state: WorkflowState) -> WorkflowState:
+    if "base_request_file_name" not in state:
+        state["base_request_file_name"] = ASSESSMENT_BASE_REQUEST_FILE
     state["base_request"] = load_base_request(state["base_request_file_name"])
     state["security_tests"] = load_security_tests(SECURITY_TESTS_FILE)
     state["agent_assessment_system_prompt"] = ASSESSMENT_AGENT_SYSTEM_PROMPT
@@ -482,21 +614,19 @@ def initialize(state: WorkflowState) -> WorkflowState:
 def evaluate(state: WorkflowState) -> WorkflowState:
     # Model and agent init
     tools = [send_http_request]
-    llm = ChatOllama(
+    llm = ChatOpenAI(
         model=ASSESSMENT_AGENT_MODEL_NAME,
-        base_url=OLLAMA_HOST,
-        client_kwargs={
-            "headers": {"Authorization": f"Bearer {OLLAMA_API_KEY}"},
-            "timeout": ASSESSMENT_AGENT_MODEL_CALL_TIMEOUT_IN_SECONDS,
-        },
+        base_url=GATEWAY_URL,
+        api_key=GATEWAY_API_KEY,
+        timeout=ASSESSMENT_AGENT_MODEL_CALL_TIMEOUT_IN_SECONDS,
         temperature=ASSESSMENT_AGENT_MODEL_TEMPERATURE,
+        http_client=httpx.Client(verify=False),
     )
     agent = create_agent(
         model=llm,
         tools=tools,
         system_prompt=state["agent_assessment_system_prompt"],
         debug=DEBUG,
-        response_format=AssessmentTestResult,
     )
     user_prompt_template = Template(state["agent_assessment_user_prompt_template"])
     # Handle tests
@@ -514,27 +644,93 @@ def evaluate(state: WorkflowState) -> WorkflowState:
             authentication_mode=security_test["authentication_mode"],
             test_section_markdown=test_section_markdown,
         )
-        result = agent.invoke({"messages": [{"role": "user", "content": user_prompt}]})
-        assessment_result = cast(AssessmentTestResult, result)
+        assessment_result = None
+        for _ in range(ASSESSMENT_RETRY_COUNT):
+            result = agent.invoke({"messages": [{"role": "user", "content": user_prompt}]})
+            try:
+                assessment_result = parse_assessment_model_response(result)
+                break  # valid message
+            except Exception as e:
+                print(f"Invalid model response, retrying: {e!s}")
+                assessment_result = None
+        if assessment_result is None:
+            security_test["status"] = "error"
+            security_test["error_details"] = f"Cannot obtain a valid response from the model after {ASSESSMENT_RETRY_COUNT} tentative to run the security test."
+            continue
         # Log the security test execution to the trace log
         add_test_to_trace_log(assessment_result)
         # Update content of the security test with the output of the model
         security_test["status"] = assessment_result.status
-        security_test["error_details"] = assessment_result.block_reason
+        security_test["error_details"] = assessment_result.error_reason
+        severities = []
         for assessment_result_finding in assessment_result.findings:
             security_test_finding_id = str(uuid.uuid4())
-            # TODO determine the severity of the security test based on the collection of severity of the collection of findings
+            severities.append(assessment_result_finding.severity)
             security_test_finding_severity = assessment_result_finding.severity
             security_test_finding_status = assessment_result_finding.status
             security_test_finding_reasoning = assessment_result_finding.reasoning
             security_test_finding_exchanges = []
             model_requests_list = assessment_result.requests
             for security_test_finding_request_sequence_id in assessment_result_finding.request_sequence_ids:
-                security_test_finding_exchanges.append((model_requests_list[security_test_finding_request_sequence_id].raw_request, model_requests_list[security_test_finding_request_sequence_id].raw_response))
+                req_index = security_test_finding_request_sequence_id - 1  # Array are zero indexed and request id start at 1
+                raw_request = model_requests_list[req_index].raw_request
+                raw_response = model_requests_list[req_index].raw_response
+                security_test_finding_exchanges.append((raw_request, raw_response))
             security_test_finding = SecurityTestFinding(id=security_test_finding_id, severity=security_test_finding_severity, status=security_test_finding_status, reasoning=security_test_finding_reasoning, http_exchanges=security_test_finding_exchanges)
             security_test["findings"].append(security_test_finding)
+        # Determine the severity of the security test based on the collection of severity of the collection of findings
+        if "critical" in severities:
+            security_test["baseline_severity"] = "critical"
+        elif "high" in severities:
+            security_test["baseline_severity"] = "high"
+        elif "medium" in severities:
+            security_test["baseline_severity"] = "medium"
+        elif "low" in severities:
+            security_test["baseline_severity"] = "low"
+        else:
+            security_test["baseline_severity"] = "info"
     state["security_tests"] = security_tests
     return state
 
 
-# TODO finalize nodes graph and program and start testing it
+def build_report(state: WorkflowState) -> WorkflowState:
+    Path(ASSESSMENT_REPORT_FILE).write_text(workflow_state_to_markdown(state), encoding=DEFAULT_ENCODING)
+    return state
+
+
+def assemble_agent() -> StateGraph:
+    agent_builder = StateGraph(WorkflowState)
+    # Define nodes of the graph
+    agent_builder.add_node("initialize", initialize)
+    agent_builder.add_node("evaluate", evaluate)
+    agent_builder.add_node("build_report", build_report)
+    # Define the graph flow
+    agent_builder.add_edge(START, "initialize")
+    agent_builder.add_edge("initialize", "evaluate")
+    agent_builder.add_edge("evaluate", "build_report")
+    agent_builder.add_edge("build_report", END)
+    return agent_builder
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=f"REST API security assessment agent | model: {ASSESSMENT_AGENT_MODEL_NAME} | gateway: {GATEWAY_URL}")
+    parser.add_argument("--base-request", default=None, help=f"Path to the base HTTP request file (default: {ASSESSMENT_BASE_REQUEST_FILE})")
+    parser.add_argument("--debug", action="store_true", default=DEBUG, help="Enable debug output (default: %(default)s)")
+    args = parser.parse_args()
+    DEBUG = args.debug
+    if GATEWAY_URL is None:
+        print("'LLM_GATEWAY_URL' env var is not specified!")
+        sys.exit(1)
+    if GATEWAY_API_KEY is None:
+        print("'LLM_GATEWAY_TOKEN' env var is not specified!")
+        sys.exit(2)
+    state = {}
+    if args.base_request is not None:
+        state["base_request_file_name"] = args.base_request
+    print("🤖 Assemble the agent.")
+    agent = assemble_agent().compile()
+    node_names = set(agent.nodes.keys())
+    print("🔬 Start the assessment...")
+    state = agent.invoke(state, config={"callbacks": [NodeLoggerCallback(node_names=node_names)]})
+    print(f"ℹ️ Trace written to file '{TRACE_LOG_FILE}'.")
+    print(f"📜 Assessment report written to file '{ASSESSMENT_REPORT_FILE}'.")

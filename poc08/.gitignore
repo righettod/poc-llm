@@ -1,0 +1,8 @@
+test.py
+trace.json
+report.md
+base_request.txt
+.env
+__pycache__/
+*.pyc
+*.burp
