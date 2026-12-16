@@ -373,7 +373,7 @@ def load_security_tests(file_path: str) -> list[SecurityTest]:
         def _extract(heading: str) -> str:
             match = re.search(
                 rf"##\s+{re.escape(heading)}\s*\n(.*?)(?=\n##\s|\Z)",
-                body,
+                body,  # noqa: B023
                 re.IGNORECASE | re.DOTALL,
             )
             return match.group(1).strip() if match else ""
@@ -509,7 +509,7 @@ class NodeLoggerCallback(BaseCallbackHandler):
 def parse_assessment_model_response(result) -> AssessmentTestResult:
     json_content_regex = r"\`\`\`(?:json)?\s*(.*?)\s*\`\`\`"
     if not isinstance(result, dict):
-        raise ValueError(f"Unexpected agent result type: {type(result)}")
+        raise ValueError(f"Unexpected agent result type: {type(result)}")  # noqa: TRY004
     model_final_response = result["messages"][-1].content
     # Handle the case when the model added explanation and the json response into code fence
     # instead of the direct json structure
@@ -530,7 +530,7 @@ def send_http_request(
     method: str = Field(description="HTTP method — GET, POST, PUT, PATCH, DELETE"),
     path: str = Field(description="Request path — e.g. /api/v1/user/1"),
     host: str = Field(description="Request target host - e.g.www.example.com"),
-    headers: dict = Field(description="HTTP headers as a key-value dict, excluding the auth header which is injected separately based on auth_mode"),
+    headers: dict = Field(description="HTTP headers as a key-value dict, excluding the auth header which is injected separately based on auth_mode"),  # noqa: B008
     body: str | None = Field(default=None, description="Request body as a string, None for requests with no body"),
     send_as_authenticated: bool = Field(
         default=False,
@@ -592,7 +592,7 @@ def send_http_request(
         return AssessmentRequestExecution(id=req_id, timestamp=current_datetime, auth_mode_used=auth_mode_used, raw_request=raw_request, raw_response=raw_response, error_reason=f"Request timed out after {HTTP_REQUEST_TIMEOUT_IN_SECONDS} seconds.")
     except httpx.NetworkError as e:
         return AssessmentRequestExecution(id=req_id, timestamp=current_datetime, auth_mode_used=auth_mode_used, raw_request=raw_request, raw_response=raw_response, error_reason=f"A network error occur: {e!s}.")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         return AssessmentRequestExecution(id=req_id, timestamp=current_datetime, auth_mode_used=auth_mode_used, raw_request=raw_request, raw_response=raw_response, error_reason=f"A non expected error occur: {e!s}.")
 
 
@@ -617,7 +617,7 @@ def evaluate(state: WorkflowState) -> WorkflowState:
     llm = ChatOpenAI(
         model=ASSESSMENT_AGENT_MODEL_NAME,
         base_url=GATEWAY_URL,
-        api_key=GATEWAY_API_KEY,
+        api_key=GATEWAY_API_KEY,  # pyright: ignore[reportArgumentType]
         timeout=ASSESSMENT_AGENT_MODEL_CALL_TIMEOUT_IN_SECONDS,
         temperature=ASSESSMENT_AGENT_MODEL_TEMPERATURE,
         http_client=httpx.Client(verify=False),
@@ -650,7 +650,7 @@ def evaluate(state: WorkflowState) -> WorkflowState:
             try:
                 assessment_result = parse_assessment_model_response(result)
                 break  # valid message
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 print(f"Invalid model response, retrying: {e!s}")
                 assessment_result = None
         if assessment_result is None:
