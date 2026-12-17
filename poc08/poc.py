@@ -3,6 +3,7 @@ Contains the implementation of the idea as simple and single script divided into
 """
 
 import argparse
+import collections
 import copy
 import json
 import os
@@ -795,6 +796,9 @@ def evaluate(state: WorkflowState) -> WorkflowState:
     security_tests = state["security_tests"]
     for security_test in security_tests:
         print_debug_log(f"Run security test '{security_test['name']}'.")
+        # Print a processing indicator if the debug mode is not enabled
+        if not DEBUG:
+            print(f"\rCurrent test => {security_test['name']:<60}", end="", flush=True)
         # Run the current security test
         what_to_do = security_test["what_to_do"]
         if OOB_LISTENER_PLACEHOLDER_TAG_NAME in what_to_do:
@@ -857,6 +861,10 @@ def evaluate(state: WorkflowState) -> WorkflowState:
         else:
             security_test["baseline_severity"] = "info"
     state["security_tests"] = security_tests
+    security_tests_status_counter = collections.Counter(t["status"] for t in security_tests)
+    # Print a end of processing indicator if the debug mode is not enabled
+    if not DEBUG:
+        print(f"\rTests finished => {security_tests_status_counter:<60}\n", end="", flush=True)
     return state
 
 
