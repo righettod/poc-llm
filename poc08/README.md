@@ -45,3 +45,40 @@ Connection: keep-alive
 
 {"login":"righettod","firstname":"dom"}
 ```
+
+## Adding a new security test
+
+> [!NOTE]
+> - The `Baseline severity` section defines the default severity level assigned to a finding if the test triggers.
+> - The `Authentication mode` section tells the agent whether to send the request with or without authentication headers.
+> - In the `What to do` section, you can reference built-in agent functions (e.g., `get_dictionary_content`) and use the placeholder `[OOB_LISTENER_PLACEHOLDER]` for out-of-band listener addresses.
+
+> [!CAUTION]
+> Strictly use the same sub section (**level 2 headers**) that described in the following section.
+
+Security tests are defined in the file `security_tests.md`. Each test must follow this structure:
+
+```markdown
+# <Test name>
+
+## Baseline severity
+
+<One of: Info | Low | Medium | High | Critical>
+
+## Authentication mode
+
+<One of: Anonymous | Authenticated>
+
+## What to do
+
+<Step-by-step instructions describing the actions the agent must perform to run the test.
+Use a numbered list when the test requires multiple ordered steps.>
+
+## What to look for
+
+<Description of what constitutes a finding, including the exact condition that triggers it
+(e.g., HTTP response status codes, response body differences, presence of specific headers).>
+```
+
+
+

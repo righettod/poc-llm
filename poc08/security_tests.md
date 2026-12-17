@@ -55,3 +55,25 @@ Perform the following steps:
 ## What to look for
 
 If one request have a different response body than the response for the non modified request then raise a finding with the parameter name.
+
+# Detect OOB call for XFF related request headers
+
+## Baseline severity
+
+Low
+
+## Authentication mode
+
+Authenticated
+
+## What to do
+
+Perform the following steps:
+
+1. Send a HTTP request without modify it.
+2. Retrieve, via the function `get_dictionary_content`, the list of HTTP request headers to test from the URL `https://raw.githubusercontent.com/righettod/toolbox-pentest-web/refs/heads/master/dictionaries/xff-related-headers.txt`.
+3. For each HTTP header, send a request adding the header with the value `[OOB_LISTENER_PLACEHOLDER]`.
+
+## What to look for
+
+If one request have a different response body than the response for the non modified request then raise a finding with the parameter name.

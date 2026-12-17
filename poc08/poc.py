@@ -3,6 +3,7 @@ Contains the implementation of the idea as simple and single script divided into
 """
 
 import argparse
+import copy
 import json
 import os
 import re
@@ -38,6 +39,7 @@ SECURITY_TESTS_FILE = "security_tests.md"
 TRACE_LOG_FILE = "trace.json"
 ASSESSMENT_BASE_REQUEST_FILE = "base_request.txt"
 HTTP_REQUEST_TIMEOUT_IN_SECONDS = 10
+OOB_LISTENER_PLACEHOLDER_TAG_NAME = "[OOB_LISTENER_PLACEHOLDER]"
 ASSESSMENT_AGENT_MODEL_NAME = "claude-sonnet-4-6"
 ASSESSMENT_AGENT_MODEL_TEMPERATURE = 0.1
 ASSESSMENT_AGENT_MODEL_CALL_TIMEOUT_IN_SECONDS = 240
@@ -167,14 +169,48 @@ $test_section_markdown
 
 
 def is_in_scope(host: str) -> bool:
-    """
-    Indicate if the provided host is part of the scope of the test
+    """Return True if the given host is an authorised target for the assessment.
+
+    Customize this function to restrict requests to the intended target(s).
+    The ``send_http_request`` tool calls this before sending any request and
+    aborts with an error if it returns False.
+
+    Args:
+        host: The ``Host`` header value extracted from the request (no scheme or port).
+
+    Returns:
+        True when the host is in scope, False otherwise.
     """
     return True
 
 
 def get_access_token() -> tuple[str, str]:
+    """Return the HTTP header name and value used to authenticate requests.
+
+    Customize this function to supply the bearer token (or any other auth
+    scheme) for the target application.  The returned tuple is injected as a
+    request header whenever the agent runs a test with ``Authentication mode``
+    set to ``Authenticated``.
+
+    Returns:
+        A ``(header_name, header_value)`` tuple, e.g. ``("Authorization", "Bearer <token>")``.
+    """
     return ("Authorization", "Token eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpZCI6MiwiZXhwIjoxODAyNTkzNDMzfQ.umysoP2jHqKLf8OG3F9DSwVFvY2gRYt0gn_V5xXhgZI")
+
+
+def get_oob_listener_domain() -> str:
+    """Return the domain of the out-of-band (OOB) listener used for SSRF / injection tests.
+
+    Customize this function to point to your own Burp Collaborator, interactsh,
+    or equivalent OOB listener.  The domain is substituted in place of every
+    ``[OOB_LISTENER_PLACEHOLDER]`` tag found in a test's ``What to do`` section
+    before the test is handed to the agent.
+
+    Returns:
+        A bare domain name (no scheme, no trailing slash), e.g.
+        ``"xyz.oastify.com"``.
+    """
+    return "roj0vgzwcorsvv1bve8q4owj4aa1yrmg.oastify.com"
 
 
 #######################################################################
@@ -247,6 +283,7 @@ class WorkflowState(TypedDict):
     security_tests: list[SecurityTest]
     agent_assessment_system_prompt: str
     agent_assessment_user_prompt_template: str
+    skip_in_report_security_tests_without_findings: bool
 
 
 #######################################################################
@@ -287,6 +324,11 @@ class AssessmentTestResult(BaseModel):
 
 
 def print_debug_log(msg: str):
+    """Print a timestamped debug message to stdout when DEBUG mode is enabled.
+
+    Args:
+        msg: The message to print.
+    """
     if DEBUG:
         print(f"[{time.strftime('%H:%M:%S')}] {msg}")
 
@@ -411,6 +453,14 @@ def load_security_tests(file_path: str) -> list[SecurityTest]:
 
 
 def add_test_to_trace_log(test_data: AssessmentTestResult):
+    """Append the result of a single security test to the JSON trace log file.
+
+    The file is created on first call. Subsequent calls load the existing
+    array, append the new entry, and write the file back atomically.
+
+    Args:
+        test_data: The parsed model response for the completed test.
+    """
     trace_data = []
     if os.path.exists(TRACE_LOG_FILE):
         with open(TRACE_LOG_FILE, "r", encoding=DEFAULT_ENCODING) as f:
@@ -497,12 +547,22 @@ def workflow_state_to_markdown(state: WorkflowState) -> str:
 
 
 class NodeLoggerCallback(BaseCallbackHandler):
+    """LangChain callback that logs entry and exit of LangGraph nodes to the debug log.
+
+    Only nodes whose names appear in node_names are logged; LangChain internal
+    chains are silently ignored.
+    """
+
     def __init__(self, node_names: set):
+        """Args:
+        node_names: Set of graph node names to monitor (from StateGraph.nodes.keys()).
+        """
         super().__init__()
-        self.node_names = node_names  # the graph's node names
+        self.node_names = node_names
         self._active_runs = {}
 
     def on_chain_start(self, serialized, inputs, **kwargs):
+        """Emit an "Entering" log line when a monitored node begins execution."""
         name = kwargs.get("run_name") or kwargs.get("name", "unknown")
         if name in self.node_names:
             run_id = kwargs.get("run_id")
@@ -512,6 +572,7 @@ class NodeLoggerCallback(BaseCallbackHandler):
             print_debug_log(f"Entering '{name}' node.")
 
     def on_chain_end(self, outputs, **kwargs):
+        """Emit an "Exit" log line when a monitored node finishes execution."""
         run_id = kwargs.get("run_id")
         name = self._active_runs.pop(run_id, "unknown")
         if name != "unknown":
@@ -519,6 +580,23 @@ class NodeLoggerCallback(BaseCallbackHandler):
 
 
 def parse_assessment_model_response(result) -> AssessmentTestResult:
+    """Extract and validate the JSON payload from a LangChain agent result dict.
+
+    The model is instructed to return bare JSON, but may wrap it in a
+    markdown code fence or prepend prose.  This function strips both
+    before parsing so that AssessmentTestResult validation gets clean JSON.
+
+    Args:
+        result: The dict returned by agent.invoke(), expected to contain a
+            "messages" key whose last element holds the model's final content.
+
+    Returns:
+        A validated AssessmentTestResult instance.
+
+    Raises:
+        ValueError: If result is not a dict.
+        ValidationError: If the extracted JSON does not match AssessmentTestResult.
+    """
     json_content_regex = r"\`\`\`(?:json)?\s*(.*?)\s*\`\`\`"
     if not isinstance(result, dict):
         raise ValueError(f"Unexpected agent result type: {type(result)}")  # noqa: TRY004
@@ -534,6 +612,24 @@ def parse_assessment_model_response(result) -> AssessmentTestResult:
         if start != -1 and end > start:
             model_final_response = model_final_response[start : end + 1]
     return AssessmentTestResult.model_validate_json(model_final_response)
+
+
+def replace_oob_listener_tag_name(security_test_what_to_do_section: str) -> str:
+    """Replace every OOB placeholder tag in a test's instructions with the real listener domain.
+
+    Args:
+        security_test_what_to_do_section: Raw "What to do" text from a security test,
+            potentially containing one or more OOB_LISTENER_PLACEHOLDER_TAG_NAME tokens.
+
+    Returns:
+        The same text with every placeholder replaced by the domain returned by
+        get_oob_listener_domain().
+    """
+    oob_listener_domain = get_oob_listener_domain()
+    security_test_what_to_do_section_updated = security_test_what_to_do_section.replace(OOB_LISTENER_PLACEHOLDER_TAG_NAME, oob_listener_domain)
+    if DEBUG:
+        print_debug_log(f"Replaced '{OOB_LISTENER_PLACEHOLDER_TAG_NAME}' by '{oob_listener_domain}' into the 'what_to_do' section of the security test.")
+    return security_test_what_to_do_section_updated
 
 
 #######################################################################
@@ -633,8 +729,27 @@ def get_dictionary_content(location: str = Field(description="Complete URL of th
 
 
 def initialize(state: WorkflowState) -> WorkflowState:
+    """LangGraph node: load the base request and security tests into the workflow state.
+
+    Reads the base HTTP request file and all security test definitions, then
+    stores the parsed results together with the prompt templates so that
+    downstream nodes can access them without re-reading files.
+
+    Also ensures optional caller-supplied flags are present with their defaults:
+    - base_request_file_name: defaults to ASSESSMENT_BASE_REQUEST_FILE
+    - skip_in_report_security_tests_without_findings: defaults to False
+
+    Args:
+        state: Mutable workflow state; optional keys may be pre-set by the caller
+            before invoking the graph.
+
+    Returns:
+        The updated state with base_request, security_tests, and prompt fields populated.
+    """
     if "base_request_file_name" not in state:
         state["base_request_file_name"] = ASSESSMENT_BASE_REQUEST_FILE
+    if "skip_in_report_security_tests_without_findings" not in state:
+        state["skip_in_report_security_tests_without_findings"] = False
     state["base_request"] = load_base_request(state["base_request_file_name"])
     state["security_tests"] = load_security_tests(SECURITY_TESTS_FILE)
     state["agent_assessment_system_prompt"] = ASSESSMENT_AGENT_SYSTEM_PROMPT
@@ -643,6 +758,21 @@ def initialize(state: WorkflowState) -> WorkflowState:
 
 
 def evaluate(state: WorkflowState) -> WorkflowState:
+    """LangGraph node: run every security test through the assessment agent.
+
+    For each test the agent is invoked with a user prompt that embeds the base
+    request details and the test's instructions.  The model response is parsed,
+    validated, and merged back into the security test entry.  Up to
+    ASSESSMENT_RETRY_COUNT attempts are made per test before marking it as an
+    error.  Each successful result is also appended to the trace log file.
+
+    Args:
+        state: Workflow state populated by the initialize node.
+
+    Returns:
+        The updated state with all security_tests entries carrying their
+        execution status, findings, and adjusted severity.
+    """
     # Model and agent init
     tools = [send_http_request, get_dictionary_content]
     llm = ChatOpenAI(
@@ -666,7 +796,10 @@ def evaluate(state: WorkflowState) -> WorkflowState:
     for security_test in security_tests:
         print_debug_log(f"Run security test '{security_test['name']}'.")
         # Run the current security test
-        test_section_markdown = f"### What to do:\n{security_test['what_to_do']}\n\n### What to look for:\n{security_test['what_to_look_for']}\n\n"
+        what_to_do = security_test["what_to_do"]
+        if OOB_LISTENER_PLACEHOLDER_TAG_NAME in what_to_do:
+            what_to_do = replace_oob_listener_tag_name(what_to_do)
+        test_section_markdown = f"### What to do:\n{what_to_do}\n\n### What to look for:\n{security_test['what_to_look_for']}\n\n"
         user_prompt = user_prompt_template.substitute(
             method=security_test_base_request.method,
             path=security_test_base_request.path,
@@ -727,23 +860,46 @@ def evaluate(state: WorkflowState) -> WorkflowState:
     return state
 
 
-def build_report(state: WorkflowState) -> WorkflowState:
-    Path(ASSESSMENT_REPORT_FILE).write_text(workflow_state_to_markdown(state), encoding=DEFAULT_ENCODING)
+def write_report(state: WorkflowState) -> WorkflowState:
+    """LangGraph node: write the completed workflow state to a markdown report file.
+
+    When skip_in_report_security_tests_without_findings is True, only tests that
+    produced at least one finding are included in the report.  The original state
+    is never modified — filtering is applied to a deep copy used solely for
+    serialization, ensuring nested structures (findings, http_exchanges) are fully isolated.
+
+    Args:
+        state: Fully evaluated workflow state produced by the evaluate node.
+
+    Returns:
+        The state unchanged (the report is written as a side effect).
+    """
+    report_state = copy.deepcopy(state)
+    if state["skip_in_report_security_tests_without_findings"]:
+        report_state["security_tests"] = [t for t in state["security_tests"] if t["findings"]]
+    Path(ASSESSMENT_REPORT_FILE).write_text(workflow_state_to_markdown(report_state), encoding=DEFAULT_ENCODING)
     return state
 
 
-def assemble_agent() -> StateGraph:
+def assemble_agent():
+    """Build, compile, and return the LangGraph agent representing the assessment workflow.
+
+    The graph is a linear pipeline: initialize → evaluate → write_report.
+
+    Returns:
+        A compiled LangGraph agent ready to be invoked.
+    """
     agent_builder = StateGraph(WorkflowState)
     # Define nodes of the graph
     agent_builder.add_node("initialize", initialize)
     agent_builder.add_node("evaluate", evaluate)
-    agent_builder.add_node("build_report", build_report)
+    agent_builder.add_node("write_report", write_report)
     # Define the graph flow
     agent_builder.add_edge(START, "initialize")
     agent_builder.add_edge("initialize", "evaluate")
-    agent_builder.add_edge("evaluate", "build_report")
-    agent_builder.add_edge("build_report", END)
-    return agent_builder
+    agent_builder.add_edge("evaluate", "write_report")
+    agent_builder.add_edge("write_report", END)
+    return agent_builder.compile()
 
 
 if __name__ == "__main__":
@@ -751,6 +907,7 @@ if __name__ == "__main__":
     parser.add_argument("--base-request", default=None, help=f"Path to the base HTTP request file (default: {ASSESSMENT_BASE_REQUEST_FILE})")
     parser.add_argument("--debug", action="store_true", default=DEBUG, help="Enable debug output for the assessment (default: %(default)s)")
     parser.add_argument("--debug-agent", action="store_true", default=DEBUG_AGENT, help="Enable debug output for the agent itself (default: %(default)s)")
+    parser.add_argument("--skip-security-tests-without-findings", action="store_true", default=False, help="Do not include in the report security tests for which no findings was found (default: %(default)s)")
     args = parser.parse_args()
     DEBUG = args.debug
     DEBUG_AGENT = args.debug_agent
@@ -760,13 +917,13 @@ if __name__ == "__main__":
     if GATEWAY_API_KEY is None:
         print("'LLM_GATEWAY_TOKEN' env var is not specified!")
         sys.exit(2)
-    state = {}
+    state = {"skip_in_report_security_tests_without_findings": args.skip_security_tests_without_finding}
     if args.base_request is not None:
         state["base_request_file_name"] = args.base_request
     rprint("[dark_orange]🤖 Assemble the agent.[/dark_orange]")
-    agent = assemble_agent().compile()
+    agent = assemble_agent()
     node_names = set(agent.nodes.keys())
     rprint("[dark_orange]🔬 Start the assessment...[/dark_orange]")
-    state = agent.invoke(state, config={"callbacks": [NodeLoggerCallback(node_names=node_names)]})
+    state = agent.invoke(state, config={"callbacks": [NodeLoggerCallback(node_names=node_names)]})  # type: ignore
     rprint(f"[dark_orange]ℹ️ Trace written to file '{TRACE_LOG_FILE}'.[/dark_orange]")
     rprint(f"[dark_orange]📜 Assessment report written to file '{ASSESSMENT_REPORT_FILE}'.[/dark_orange]")
