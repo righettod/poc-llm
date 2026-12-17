@@ -1,6 +1,7 @@
-httpx>=0.28.1
-langchain>=1.4.2
-langchain-core>=1.6.3
-langchain-openai>=1.0.0
-langgraph>=1.2.11
-pydantic>=2.13.5
+httpx
+langchain
+langchain-core
+langchain-openai
+langgraph
+pydantic
+rich

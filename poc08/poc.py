@@ -23,11 +23,14 @@ from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
+from rich import print as rprint
+from rich.pretty import pprint as rpretty_print
 
 #######################################################################
 # Constants & context
 #######################################################################
 DEBUG = False
+DEBUG_AGENT = False
 GATEWAY_API_KEY = os.environ.get("LLM_GATEWAY_TOKEN")
 GATEWAY_URL = os.environ.get("LLM_GATEWAY_URL")
 DEFAULT_ENCODING = "utf-8"
@@ -133,6 +136,10 @@ Rules for the JSON output:
 - `findings` is always present - empty array if no finding was raised
 - `error_reason` is always present - empty string when `status` is not `error`
 - `raw_request` and `raw_response` are plain strings with embedded newlines
+
+CRITICAL: Your final message MUST be the raw JSON object and nothing else.
+No prose before it, no explanation after it, no markdown fences around it.
+Any text outside the JSON object will cause a parse error and the entire test result will be lost.
 """
 ASSESSMENT_AGENT_USER_PROMPT = """
 ## Target
@@ -277,6 +284,11 @@ class AssessmentTestResult(BaseModel):
 #######################################################################
 # Utilities functions and classes
 #######################################################################
+
+
+def print_debug_log(msg: str):
+    if DEBUG:
+        print(f"[{time.strftime('%H:%M:%S')}] {msg}")
 
 
 def load_base_request(file_path: str) -> SecurityTestBaseHttpRequest:
@@ -497,13 +509,13 @@ class NodeLoggerCallback(BaseCallbackHandler):
             name = name.replace("_", " ")
             name = name.title()
             self._active_runs[run_id] = name
-            print(f"[{time.strftime('%H:%M:%S')} - {name}] Entering node.")
+            print_debug_log(f"Entering '{name}' node.")
 
     def on_chain_end(self, outputs, **kwargs):
         run_id = kwargs.get("run_id")
         name = self._active_runs.pop(run_id, "unknown")
         if name != "unknown":
-            print(f"[{time.strftime('%H:%M:%S')} - {name}] Exit node.")
+            print_debug_log(f"Exit '{name}' node.")
 
 
 def parse_assessment_model_response(result) -> AssessmentTestResult:
@@ -513,9 +525,14 @@ def parse_assessment_model_response(result) -> AssessmentTestResult:
     model_final_response = result["messages"][-1].content
     # Handle the case when the model added explanation and the json response into code fence
     # instead of the direct json structure
+    # Handle also the case in which the model adds prose before the JSON
     fence = re.search(json_content_regex, model_final_response, re.DOTALL)
     if fence:
         model_final_response = fence.group(1).strip()
+    else:
+        start, end = model_final_response.find("{"), model_final_response.rfind("}")
+        if start != -1 and end > start:
+            model_final_response = model_final_response[start : end + 1]
     return AssessmentTestResult.model_validate_json(model_final_response)
 
 
@@ -596,6 +613,20 @@ def send_http_request(
         return AssessmentRequestExecution(id=req_id, timestamp=current_datetime, auth_mode_used=auth_mode_used, raw_request=raw_request, raw_response=raw_response, error_reason=f"A non expected error occur: {e!s}.")
 
 
+@tool
+def get_dictionary_content(location: str = Field(description="Complete URL of the dictionary for which the content must be retrieved -  e.g. https://raw.githubusercontent.com/PortSwigger/param-miner/refs/heads/master/resources/params")) -> list[str]:
+    """
+    Retrieve the content of a dictionary of payloads from the specified complete URL.
+    Returns the list of payloads.
+    """
+    print_debug_log(f"Send request to '{location}'.")
+    with httpx.Client(timeout=HTTP_REQUEST_TIMEOUT_IN_SECONDS, follow_redirects=True) as client:
+        response = client.get(location)
+        print_debug_log(f"Request to '{location}' replied with an HTTP {response.status_code}.")
+        response.raise_for_status()
+        return response.text.splitlines()
+
+
 #######################################################################
 # Nodes for the LangGrah graph representing the agent processing flow
 #######################################################################
@@ -613,7 +644,7 @@ def initialize(state: WorkflowState) -> WorkflowState:
 
 def evaluate(state: WorkflowState) -> WorkflowState:
     # Model and agent init
-    tools = [send_http_request]
+    tools = [send_http_request, get_dictionary_content]
     llm = ChatOpenAI(
         model=ASSESSMENT_AGENT_MODEL_NAME,
         base_url=GATEWAY_URL,
@@ -626,13 +657,14 @@ def evaluate(state: WorkflowState) -> WorkflowState:
         model=llm,
         tools=tools,
         system_prompt=state["agent_assessment_system_prompt"],
-        debug=DEBUG,
+        debug=DEBUG_AGENT,
     )
     user_prompt_template = Template(state["agent_assessment_user_prompt_template"])
     # Handle tests
     security_test_base_request = state["base_request"]
     security_tests = state["security_tests"]
     for security_test in security_tests:
+        print_debug_log(f"Run security test '{security_test['name']}'.")
         # Run the current security test
         test_section_markdown = f"### What to do:\n{security_test['what_to_do']}\n\n### What to look for:\n{security_test['what_to_look_for']}\n\n"
         user_prompt = user_prompt_template.substitute(
@@ -651,7 +683,9 @@ def evaluate(state: WorkflowState) -> WorkflowState:
                 assessment_result = parse_assessment_model_response(result)
                 break  # valid message
             except Exception as e:  # noqa: BLE001
-                print(f"Invalid model response, retrying: {e!s}")
+                print_debug_log(f"Invalid model response for security test '{security_test['name']}' so retrying => {e!s}")
+                print_debug_log("Model response:")
+                rpretty_print(result)
                 assessment_result = None
         if assessment_result is None:
             security_test["status"] = "error"
@@ -715,9 +749,11 @@ def assemble_agent() -> StateGraph:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=f"REST API security assessment agent | model: {ASSESSMENT_AGENT_MODEL_NAME} | gateway: {GATEWAY_URL}")
     parser.add_argument("--base-request", default=None, help=f"Path to the base HTTP request file (default: {ASSESSMENT_BASE_REQUEST_FILE})")
-    parser.add_argument("--debug", action="store_true", default=DEBUG, help="Enable debug output (default: %(default)s)")
+    parser.add_argument("--debug", action="store_true", default=DEBUG, help="Enable debug output for the assessment (default: %(default)s)")
+    parser.add_argument("--debug-agent", action="store_true", default=DEBUG_AGENT, help="Enable debug output for the agent itself (default: %(default)s)")
     args = parser.parse_args()
     DEBUG = args.debug
+    DEBUG_AGENT = args.debug_agent
     if GATEWAY_URL is None:
         print("'LLM_GATEWAY_URL' env var is not specified!")
         sys.exit(1)
@@ -727,10 +763,10 @@ if __name__ == "__main__":
     state = {}
     if args.base_request is not None:
         state["base_request_file_name"] = args.base_request
-    print("🤖 Assemble the agent.")
+    rprint("[dark_orange]🤖 Assemble the agent.[/dark_orange]")
     agent = assemble_agent().compile()
     node_names = set(agent.nodes.keys())
-    print("🔬 Start the assessment...")
+    rprint("[dark_orange]🔬 Start the assessment...[/dark_orange]")
     state = agent.invoke(state, config={"callbacks": [NodeLoggerCallback(node_names=node_names)]})
-    print(f"ℹ️ Trace written to file '{TRACE_LOG_FILE}'.")
-    print(f"📜 Assessment report written to file '{ASSESSMENT_REPORT_FILE}'.")
+    rprint(f"[dark_orange]ℹ️ Trace written to file '{TRACE_LOG_FILE}'.[/dark_orange]")
+    rprint(f"[dark_orange]📜 Assessment report written to file '{ASSESSMENT_REPORT_FILE}'.[/dark_orange]")
