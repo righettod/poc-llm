@@ -917,7 +917,7 @@ if __name__ == "__main__":
     if GATEWAY_API_KEY is None:
         print("'LLM_GATEWAY_TOKEN' env var is not specified!")
         sys.exit(2)
-    state = {"skip_in_report_security_tests_without_findings": args.skip_security_tests_without_finding}
+    state = {"skip_in_report_security_tests_without_findings": args.skip_security_tests_without_findings}
     if args.base_request is not None:
         state["base_request_file_name"] = args.base_request
     rprint("[dark_orange]🤖 Assemble the agent.[/dark_orange]")
