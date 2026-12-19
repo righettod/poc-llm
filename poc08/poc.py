@@ -724,6 +724,21 @@ def get_dictionary_content(location: str = Field(description="Complete URL of th
         return response.text.splitlines()
 
 
+@tool
+def get_oshp_http_response_headers_disclosing_technical_information() -> list[str]:
+    """
+    Retrieve the content of the dictionary provided by the OWASP Secure Headers Project (OSHP) with the list of http response headers disclosing technical information.
+    Returns the list of http response header names.
+    """
+    json_location = "https://raw.githubusercontent.com/OWASP/secure-headers-project/refs/heads/master/ci/headers_remove.json"
+    print_debug_log(f"Send request to '{json_location}'.")
+    with httpx.Client(timeout=HTTP_REQUEST_TIMEOUT_IN_SECONDS, follow_redirects=False) as client:
+        response = client.get(json_location)
+        print_debug_log(f"Request to '{json_location}' replied with an HTTP {response.status_code}.")
+        response.raise_for_status()
+        return response.json()["headers"]
+
+
 #######################################################################
 # Nodes for the LangGrah graph representing the agent processing flow
 #######################################################################
@@ -775,7 +790,7 @@ def evaluate(state: WorkflowState) -> WorkflowState:
         execution status, findings, and adjusted severity.
     """
     # Model and agent init
-    tools = [send_http_request, get_dictionary_content]
+    tools = [send_http_request, get_dictionary_content, get_oshp_http_response_headers_disclosing_technical_information]
     llm = ChatOpenAI(
         model=ASSESSMENT_AGENT_MODEL_NAME,
         base_url=GATEWAY_URL,
