@@ -291,3 +291,21 @@ For each UUID, determine its version using the first character of the third grou
 If at least one identifier is a UUID of version 1, 2 or 6 (time-based), then raise a finding listing the identifiers and their version. State in the finding that the risk depends on the absence of object-level authorization checks, because these versions make enumeration easier but do not allow access on their own.
 
 UUIDs of version 4 (random), 3 and 5 (name-based), 7 (time-ordered with random bits) or 8 (custom) are not a finding. If the request and the response contain no UUID, then no finding is raised.
+
+# Detect support for the HTTP QUERY method
+
+## Baseline severity
+
+Info
+
+## Authentication mode
+
+Authenticated
+
+## What to do
+
+Send the baseline request but with the HTTP method `OPTIONS`, without a body, and without the `Content-Type` request header.
+
+## What to look for
+
+If the response contains an HTTP response header `Allow` listing the HTTP method `QUERY` as one of its values (example: `Allow: GET, HEAD, QUERY, OPTIONS`), then raise a finding because the service supports the HTTP QUERY method. A method name only containing the text `QUERY` (example: `XQUERY`) is not a match.
