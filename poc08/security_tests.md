@@ -6,15 +6,24 @@ Low
 
 ## Authentication mode
 
-Anonymous
+Both
 
 ## What to do
 
-Send the baseline request without any authentication headers.
+Perform the following steps:
+
+1. Send the baseline request with authentication.
+2. Send the baseline request as anonymous: remove every credential from it (`Authorization`, `Cookie`, API key and any custom authentication header).
 
 ## What to look for
 
-If the request is accepted then it is a finding. An accepted request returns an HTTP response status code from 200 to 299 or from 500 to 599.
+If the response to the authenticated request is not a success (status code from 200 to 299), then stop and mark the test as blocked, because the comparison is not possible.
+
+Otherwise raise a finding if the response to the anonymous request has a status code from 200 to 299 and is equivalent to the authenticated one (same structure, ignoring volatile values such as timestamps or identifiers), or still contains data that should require authentication.
+
+Also raise a finding, noting that authentication may not be enforced before processing, if the anonymous request returns a status code from 500 to 599 while the authenticated one succeeded.
+
+A 401, a 403, or a redirect to a login page is not a finding.
 
 # Support for XML content type
 
