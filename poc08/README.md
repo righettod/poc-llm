@@ -59,7 +59,7 @@ Connection: keep-alive
 
 > [!IMPORTANT]
 > - The `Baseline severity` section defines the default severity level assigned to a finding if the test triggers.
-> - The `Authentication mode` section tells the agent whether to send the request with or without authentication headers.
+> - The `Authentication mode` section tells the agent whether to send the request with or without authentication headers. With `Both`, the agent runs the test twice (once anonymous, once authenticated) and compares the two responses; a finding is raised if they are equivalent when they should differ, or if the anonymous response returns data that should require authentication.
 > - In the `What to do` section, you can reference built-in agent functions (e.g., `get_dictionary_content`) and use the placeholder `[OOB_LISTENER_PLACEHOLDER]` for out-of-band listener addresses.
 
 > [!CAUTION]
@@ -76,7 +76,7 @@ Security tests are defined in the file `security_tests.md`. Each test must follo
 
 ## Authentication mode
 
-<One of: Anonymous | Authenticated>
+<One of: Anonymous | Authenticated | Both>
 
 ## What to do
 

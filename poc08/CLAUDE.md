@@ -15,8 +15,15 @@ POC n°8: a LangGraph agent (`poc.py`, single script) that assesses one REST API
 - One **H1 (`# `)** = one test. The H1 text is the test name; the ID is derived from it (non-alphanumerics become `-`). Names are only used for display, so punctuation is fine.
 - The four **H2** sections are looked up by exact title (case-insensitive): `Baseline severity`, `Authentication mode`, `What to do`, `What to look for`. A misspelled H2 does not fail: the field silently becomes empty, and severity falls back to `info` and auth mode to `authenticated`. Check the spelling.
 - Do not use H1 or H2 headings inside a section body.
-- Severity values are lowercase-compared; auth mode is `Authenticated` or `Anonymous`.
+- Severity values are lowercase-compared; auth mode is `Authenticated`, `Anonymous` or `Both`. `Both` runs the test twice (anonymous, then authenticated) and compares the responses (see the agent prompt in `poc.py`).
 - In `What to do` you may call agent functions by name (e.g. `get_dictionary_content`) and use `[OOB_LISTENER_PLACEHOLDER]`.
+
+### How authentication is applied
+
+- `Authentication mode` is **not enforced by code**. It is part of the test text given to the model, and the system prompt (rule 4 in `poc.py`) tells the model how to read it.
+- For each request, the **model** decides via the `send_as_authenticated` parameter of `send_http_request` (default `False` = anonymous). The code only reacts to that flag: when true, it injects the header returned by `get_access_token()`. The result records what was really used (`auth_mode_used`).
+- `Both` therefore means the model is *asked* to run the test twice (anonymous, then authenticated) and compare. The code does not run it twice.
+- Consequence for test writing: if a test depends on a specific mode, say it clearly in `What to do`, and do not assume the code guarantees it. A model that omits the flag silently sends an anonymous request.
 
 ### Each test runs in its own, isolated agent context
 

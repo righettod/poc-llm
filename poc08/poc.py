@@ -644,7 +644,7 @@ def send_http_request(
     method: str = Field(description="HTTP method — GET, POST, PUT, PATCH, DELETE"),
     path: str = Field(description="Request path — e.g. /api/v1/user/1"),
     host: str = Field(description="Request target host - e.g.www.example.com"),
-    headers: dict = Field(description="HTTP headers as a key-value dict, excluding the auth header which is injected separately based on auth_mode"),  # noqa: B008
+    headers: dict = Field(description="HTTP headers as a key-value dict, excluding the auth header which is injected separately based on send_as_authenticated"),  # noqa: B008
     body: str | None = Field(default=None, description="Request body as a string, None for requests with no body"),
     send_as_authenticated: bool = Field(
         default=False,
@@ -653,7 +653,7 @@ def send_http_request(
 ) -> AssessmentRequestExecution:
     """
     Send an HTTP request to the target service.
-    Scope is enforced in code — only the target host is allowed.
+    Scope is enforced in code via is_in_scope(): requests to a host it rejects are blocked.
     Returns the full request and response as strings for logging,
     or an error if the request was blocked or failed.
     Do not retry on error — record the result and move on.
