@@ -674,7 +674,7 @@ def send_http_request(
     url = f"https://{host}{path}"
 
     raw_request = f"{method} {path} HTTP/1.1\n"
-    raw_request = f"Host: {host}\n"
+    raw_request += f"Host: {host}\n"
     raw_request += "\n".join(f"{k}: {v}" for k, v in req_headers.items())
     if body:
         raw_request += f"\n\n{body}"

@@ -233,3 +233,61 @@ If the URL contains a version identifier (examples: `/api/v1/`, `/api/service?ve
 ## What to look for
 
 If the response to a modified request has an HTTP status code between 200 and 299, is not a generic error, and differs from the baseline response (so the server did not just ignore the unknown version and serve the default), then raise a finding with the version value that was accepted.
+
+# Detect support for the HTTP TRACE method
+
+## Baseline severity
+
+Low
+
+## Authentication mode
+
+Authenticated
+
+## What to do
+
+Send the baseline request but with the HTTP method `TRACE`, without a body, and with the additional request header `X-Trace-Probe: trace-probe-7f3a`.
+
+## What to look for
+
+If the response status code is from 200 to 299 and the response body echoes the request sent (it contains the header `X-Trace-Probe: trace-probe-7f3a`, usually with the response header `Content-Type: message/http`), then raise a finding because the HTTP TRACE method is supported. A response with the status code 400, 403, 404, 405 or 501, or a 2xx response that does not echo the request, is not a finding.
+
+# Detect support for WebDAV
+
+## Baseline severity
+
+Info
+
+## Authentication mode
+
+Authenticated
+
+## What to do
+
+Send the baseline request but with the HTTP method `OPTIONS`, without a body, and without the `Content-Type` request header.
+
+## What to look for
+
+If the response contains an HTTP response header `DAV` with a value made of digits, commas and spaces (example: `DAV: 1, 2`), or an HTTP response header `Allow` listing at least one of the following HTTP methods: `PROPFIND`, `PROPPATCH`, `MKCOL`, `COPY`, `MOVE`, `LOCK`, `UNLOCK`, then raise a finding because the service supports WebDAV. List the detected header and methods in the finding.
+
+# Detect object identifier using a UUID version prone to enumeration
+
+## Baseline severity
+
+Info
+
+## Authentication mode
+
+Authenticated
+
+## What to do
+
+Send the baseline request. Then identify every UUID used as an object identifier in the baseline request (URL path, query string parameters, body fields) and in the response body. Ignore UUIDs present in HTTP headers (example: request or correlation identifiers) and the nil UUID `00000000-0000-0000-0000-000000000000`.
+
+For each UUID, determine its version using the first character of the third group (example: in `6fa459ea-ee8a-3ca4-894e-db77e160355e` the version is `3`). Consider it a valid UUID only if the first character of the fourth group is `8`, `9`, `a` or `b`.
+
+## What to look for
+
+If at least one identifier is a UUID of version 1, 2 or 6 (time-based), then raise a finding listing the identifiers and their version. State in the finding that the risk depends on the absence of object-level authorization checks, because these versions make enumeration easier but do not allow access on their own.
+
+UUIDs of version 4 (random), 3 and 5 (name-based), 7 (time-ordered with random bits) or 8 (custom) are not a finding. If the request and the response contain no UUID, then no finding is raised.
