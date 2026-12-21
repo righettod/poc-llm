@@ -5,9 +5,9 @@
 
 ## General goals
 
-🎯 The goal of this POC is to explore the capability to develop a set of agents to evaluate the security of REST API endpoints.
+🎯 The goal of this POC is to explore the capability to develop a set of agents to evaluate the security of REST API services.
 
-🤔 My real goal is to have a agent able to completely assess an REST API endpoint based on a sample request:
+🤔 My real goal is to have an agent able to completely assess a REST API service based on a sample request:
 
 ```bash
 $ python poc.py --base-request base_request.txt
@@ -45,6 +45,15 @@ Connection: keep-alive
 
 {"login":"righettod","firstname":"dom"}
 ```
+
+## Preparing the agent for a new context
+
+> [!IMPORTANT]
+> Before running the agent against a target, update the following functions in `poc.py` (section *Utilities functions that need to be customized for the execution context*):
+>
+> - `is_in_scope`: restrict the requests to the authorized target host(s). It accepts every host by default.
+> - `get_access_token`: define how to obtain the authentication header (name and value) used by the tests in `Authenticated` mode.
+> - `get_oob_listener_domain`: set the domain of your out-of-band listener (Burp Collaborator, interactsh, ...).
 
 ## Adding a new security test
 

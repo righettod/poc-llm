@@ -813,7 +813,7 @@ def evaluate(state: WorkflowState) -> WorkflowState:
         print_debug_log(f"Run security test '{security_test['name']}'.")
         # Print a processing indicator if the debug mode is not enabled
         if not DEBUG:
-            print(f"\rCurrent test => {security_test['name']:<60}", end="", flush=True)
+            print(f"\r\x1b[2KCurrent test => {security_test['name']}", end="", flush=True)
         # Run the current security test
         what_to_do = security_test["what_to_do"]
         if OOB_LISTENER_PLACEHOLDER_TAG_NAME in what_to_do:
@@ -879,7 +879,7 @@ def evaluate(state: WorkflowState) -> WorkflowState:
     security_tests_status_counter = collections.Counter(t["status"] for t in security_tests)
     # Print a end of processing indicator if the debug mode is not enabled
     if not DEBUG:
-        print(f"\rTests finished => {security_tests_status_counter:<60}\n", end="", flush=True)
+        print(f"\r\x1b[2KTests finished => {security_tests_status_counter}\n", end="", flush=True)
     return state
 
 
