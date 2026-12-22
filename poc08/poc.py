@@ -19,6 +19,7 @@ from typing import Literal, TypedDict
 from urllib.parse import parse_qsl
 
 import httpx
+import openai
 from langchain.agents import create_agent
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.tools import tool
@@ -40,12 +41,15 @@ SECURITY_TESTS_FILE = "security_tests.md"
 TRACE_LOG_FILE = "trace.json"
 ASSESSMENT_BASE_REQUEST_FILE = "base_request.txt"
 HTTP_REQUEST_TIMEOUT_IN_SECONDS = 10
+RATE_LIMITING_COOLDOWN_WAIT_DELAY_IN_SECONDS = 60
 OOB_LISTENER_PLACEHOLDER_TAG_NAME = "[OOB_LISTENER_PLACEHOLDER]"
+EXECUTED_SECURITY_TESTS_SUMMARY_PLACEHOLDER_TAG_NAME = "[EXECUTED_SECURITY_TESTS_SUMMARY_PLACEHOLDER]"
 ASSESSMENT_AGENT_MODEL_NAME = "claude-sonnet-4-6"
 ASSESSMENT_AGENT_MODEL_TEMPERATURE = 0.1
 ASSESSMENT_AGENT_MODEL_CALL_TIMEOUT_IN_SECONDS = 240
 ASSESSMENT_REPORT_FILE = "report.md"
 ASSESSMENT_RETRY_COUNT = 3
+ASSESSMENT_USE_HTTP_INSTEAD_OF_HTTPS = False
 
 #######################################################################
 # System and User Prompts
@@ -661,6 +665,7 @@ def send_http_request(
     req_id = request_id
     current_datetime = datetime.now(UTC).isoformat()
     auth_mode_used = "authenticated" if send_as_authenticated else "anonymous"
+    protocol = "https" if not ASSESSMENT_USE_HTTP_INSTEAD_OF_HTTPS else "http"
     raw_request = ""
     raw_response = ""
     req_headers = {}
@@ -671,7 +676,7 @@ def send_http_request(
         access_token = get_access_token()
         req_headers[access_token[0]] = access_token[1]
 
-    url = f"https://{host}{path}"
+    url = f"{protocol}://{host}{path}"
 
     raw_request = f"{method} {path} HTTP/1.1\n"
     raw_request += f"Host: {host}\n"
@@ -818,6 +823,14 @@ def evaluate(state: WorkflowState) -> WorkflowState:
         what_to_do = security_test["what_to_do"]
         if OOB_LISTENER_PLACEHOLDER_TAG_NAME in what_to_do:
             what_to_do = replace_oob_listener_tag_name(what_to_do)
+        if EXECUTED_SECURITY_TESTS_SUMMARY_PLACEHOLDER_TAG_NAME in what_to_do:
+            executed_security_tests_summary = "The following security tests were executed:\n"
+            for security_test_for_summary in security_tests:
+                if security_test_for_summary["status"] != "to_perform":
+                    executed_security_tests_summary += f"* {security_test_for_summary['name']}: {len(security_test_for_summary['findings'])} findings were identified.\n"
+            executed_security_tests_summary = executed_security_tests_summary.strip("\n")
+            if len(executed_security_tests_summary.splitlines()) > 1:
+                what_to_do = what_to_do.replace(EXECUTED_SECURITY_TESTS_SUMMARY_PLACEHOLDER_TAG_NAME, executed_security_tests_summary)
         test_section_markdown = f"### What to do:\n{what_to_do}\n\n### What to look for:\n{security_test['what_to_look_for']}\n\n"
         user_prompt = user_prompt_template.substitute(
             method=security_test_base_request.method,
@@ -834,8 +847,11 @@ def evaluate(state: WorkflowState) -> WorkflowState:
             try:
                 assessment_result = parse_assessment_model_response(result)
                 break  # valid message
+            except openai.RateLimitError as e:
+                print_debug_log(f"Rate limiting faced for security test '{security_test['name']}' so retrying in {RATE_LIMITING_COOLDOWN_WAIT_DELAY_IN_SECONDS} seconds => {e!s}")
+                time.sleep(RATE_LIMITING_COOLDOWN_WAIT_DELAY_IN_SECONDS)
             except Exception as e:  # noqa: BLE001
-                print_debug_log(f"Invalid model response for security test '{security_test['name']}' so retrying => {e!s}")
+                print_debug_log(f"Invalid model response for security test '{security_test['name']}' so retrying directly => {e!s}")
                 print_debug_log("Model response:")
                 rpretty_print(result)
                 assessment_result = None
@@ -931,9 +947,11 @@ if __name__ == "__main__":
     parser.add_argument("--debug", action="store_true", default=DEBUG, help="Enable debug output for the assessment (default: %(default)s)")
     parser.add_argument("--debug-agent", action="store_true", default=DEBUG_AGENT, help="Enable debug output for the agent itself (default: %(default)s)")
     parser.add_argument("--skip-security-tests-without-findings", action="store_true", default=False, help="Do not include in the report security tests for which no findings was found (default: %(default)s)")
+    parser.add_argument("--use-http-instead-of-https", action="store_true", default=ASSESSMENT_USE_HTTP_INSTEAD_OF_HTTPS, help="Use the HTTP protocol instead of HTTPS (default: %(default)s)")
     args = parser.parse_args()
     DEBUG = args.debug
     DEBUG_AGENT = args.debug_agent
+    ASSESSMENT_USE_HTTP_INSTEAD_OF_HTTPS = args.use_http_instead_of_https
     if GATEWAY_URL is None:
         print("'LLM_GATEWAY_URL' env var is not specified!")
         sys.exit(1)

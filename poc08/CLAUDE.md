@@ -12,7 +12,8 @@ POC n°8: a LangGraph agent (`poc.py`, single script) that assesses one REST API
 
 ### Parser constraints (`load_security_tests` in `poc.py`)
 
-- One **H1 (`# `)** = one test. The H1 text is the test name; the ID is derived from it (non-alphanumerics become `-`). Names are only used for display, so punctuation is fine.
+- One **H1 (`# `)** = one test. The H1 text is the test name; the ID is derived from it (non-alphanumerics become `-`). Punctuation is fine.
+- The test name must be **as explicit as possible**: say what the test detects or does, without abbreviations (e.g. `Detect support for the HTTP TRACE method`, not `TRACE`). Every name starts with `Detect` (e.g. `Detect CORS permissive configuration`). Besides display, the names of the executed tests are given to the model through `[EXECUTED_SECURITY_TESTS_SUMMARY_PLACEHOLDER]`, and the final test relies on them alone to avoid repeating a test already executed.
 - The four **H2** sections are looked up by exact title (case-insensitive): `Baseline severity`, `Authentication mode`, `What to do`, `What to look for`. A misspelled H2 does not fail: the field silently becomes empty, and severity falls back to `info` and auth mode to `authenticated`. Check the spelling.
 - Do not use H1 or H2 headings inside a section body.
 - Severity values are lowercase-compared; auth mode is `Authenticated`, `Anonymous` or `Both`. `Both` runs the test twice (anonymous, then authenticated) and compares the responses (see the agent prompt in `poc.py`).

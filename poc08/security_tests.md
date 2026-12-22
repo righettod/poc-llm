@@ -1,4 +1,4 @@
-# Anonymous access
+# Detect access to the service without authentication
 
 ## Baseline severity
 
@@ -25,7 +25,7 @@ Also raise a finding, noting that authentication may not be enforced before proc
 
 A 401, a 403, or a redirect to a login page is not a finding.
 
-# Support for XML content type
+# Detect support for the XML content type
 
 ## Baseline severity
 
@@ -43,29 +43,7 @@ Convert the body to a valid XML representation and send the request using the XM
 
 If the HTTP response code is not 415 then it indicates the XML content type is supported.
 
-# Detect support for hidden parameters
-
-## Baseline severity
-
-Low
-
-## Authentication mode
-
-Authenticated
-
-## What to do
-
-Perform the following steps:
-
-1. Send the baseline request.
-2. Retrieve, via the function `get_dictionary_content`, the list of HTTP parameters to test from the URL `https://raw.githubusercontent.com/PortSwigger/param-miner/refs/heads/master/resources/params`.
-3. For each HTTP parameter, send a request adding the parameter with the value `X` to the URL if the request is HTTP GET or to the body in case of other HTTP methods.
-
-## What to look for
-
-If one request has a different response body than the response for the non-modified request then raise a finding with the parameter name.
-
-# Detect OOB call for XFF related request headers
+# Detect out-of-band callback triggered by X-Forwarded-For related request headers
 
 ## Baseline severity
 
@@ -309,3 +287,54 @@ Send the baseline request but with the HTTP method `OPTIONS`, without a body, an
 ## What to look for
 
 If the response contains an HTTP response header `Allow` listing the HTTP method `QUERY` as one of its values (example: `Allow: GET, HEAD, QUERY, OPTIONS`), then raise a finding because the service supports the HTTP QUERY method. A method name only containing the text `QUERY` (example: `XQUERY`) is not a match.
+
+# Detect support for hidden parameters
+
+## Baseline severity
+
+Low
+
+## Authentication mode
+
+Authenticated
+
+## What to do
+
+Perform the following steps:
+
+1. Send the baseline request.
+2. Retrieve, via the function `get_dictionary_content`, the list of HTTP parameters to test from the URL `https://raw.githubusercontent.com/PortSwigger/param-miner/refs/heads/master/resources/params`.
+3. For each HTTP parameter, send a request adding the parameter with the value `X` to the URL if the request is HTTP GET or to the body in case of other HTTP methods.
+
+## What to look for
+
+If one request has a different response body than the response for the non-modified request then raise a finding with the parameter name.
+
+# Detect additional security weaknesses not covered by the other security tests
+
+## Baseline severity
+
+Info
+
+## Authentication mode
+
+Authenticated
+
+## What to do
+
+[EXECUTED_SECURITY_TESTS_SUMMARY_PLACEHOLDER]
+
+Using your own knowledge of REST API security (example: OWASP API Security Top 10), identify security tests that are relevant for this service, based on its HTTP method, path, headers, body and on the response to the baseline request, and that are **not already covered** by the security tests listed above.
+
+Perform the following steps:
+
+1. Send the baseline request.
+2. Select at most 5 additional security tests. Do not repeat a test from the list above, even with a variation.
+3. For each selected test, send at most 3 requests, each one modifying the baseline request with a concrete mutation (example: change a value, add or remove a header, change the HTTP method).
+4. Only send non-destructive requests: do not use payloads that delete, overwrite or corrupt data, and do not send a high volume of requests (denial of service or brute force).
+
+## What to look for
+
+For each additional security test, compare the responses with the baseline response. Raise a finding only if an observable signal shows a weakness (example: a status code or a response body that reveals unauthorized data, a security control that is bypassed, a sensitive value in the response). A different response alone, a generic error message, or an expected rejection (example: `400`, `401`, `403`) is not a finding.
+
+For each finding, state the name of the additional security test, the mutation used and the signal observed, and set a severity matching the worst realistic impact. If no relevant additional security test can be identified, or no weakness is observed, then no finding is raised.
