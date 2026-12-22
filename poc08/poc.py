@@ -843,17 +843,24 @@ def evaluate(state: WorkflowState) -> WorkflowState:
         )
         assessment_result = None
         for _ in range(ASSESSMENT_RETRY_COUNT):
-            result = agent.invoke({"messages": [{"role": "user", "content": user_prompt}]})
+            result = None
             try:
+                result = agent.invoke({"messages": [{"role": "user", "content": user_prompt}]})
                 assessment_result = parse_assessment_model_response(result)
                 break  # valid message
             except openai.RateLimitError as e:
                 print_debug_log(f"Rate limiting faced for security test '{security_test['name']}' so retrying in {RATE_LIMITING_COOLDOWN_WAIT_DELAY_IN_SECONDS} seconds => {e!s}")
                 time.sleep(RATE_LIMITING_COOLDOWN_WAIT_DELAY_IN_SECONDS)
+            except openai.UnprocessableEntityError as e:
+                error_str = str(e)
+                if "budget has been exceeded" in error_str.lower():
+                    print(f"\r\x1b[2KAPI key quota reached => {error_str}.")
+                    sys.exit(100)
             except Exception as e:  # noqa: BLE001
                 print_debug_log(f"Invalid model response for security test '{security_test['name']}' so retrying directly => {e!s}")
-                print_debug_log("Model response:")
-                rpretty_print(result)
+                if result is not None:
+                    print_debug_log("Model response:")
+                    rpretty_print(result)
                 assessment_result = None
         if assessment_result is None:
             security_test["status"] = "error"
@@ -944,6 +951,7 @@ def assemble_agent():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=f"REST API security assessment agent | model: {ASSESSMENT_AGENT_MODEL_NAME} | gateway: {GATEWAY_URL}")
     parser.add_argument("--base-request", default=None, help=f"Path to the base HTTP request file (default: {ASSESSMENT_BASE_REQUEST_FILE})")
+    parser.add_argument("--model-name", default=ASSESSMENT_AGENT_MODEL_NAME, help="Name of the model to use(default: %(default)s)")
     parser.add_argument("--debug", action="store_true", default=DEBUG, help="Enable debug output for the assessment (default: %(default)s)")
     parser.add_argument("--debug-agent", action="store_true", default=DEBUG_AGENT, help="Enable debug output for the agent itself (default: %(default)s)")
     parser.add_argument("--skip-security-tests-without-findings", action="store_true", default=False, help="Do not include in the report security tests for which no findings was found (default: %(default)s)")
@@ -952,6 +960,7 @@ if __name__ == "__main__":
     DEBUG = args.debug
     DEBUG_AGENT = args.debug_agent
     ASSESSMENT_USE_HTTP_INSTEAD_OF_HTTPS = args.use_http_instead_of_https
+    ASSESSMENT_AGENT_MODEL_NAME = args.model_name
     if GATEWAY_URL is None:
         print("'LLM_GATEWAY_URL' env var is not specified!")
         sys.exit(1)
@@ -961,6 +970,9 @@ if __name__ == "__main__":
     state = {"skip_in_report_security_tests_without_findings": args.skip_security_tests_without_findings}
     if args.base_request is not None:
         state["base_request_file_name"] = args.base_request
+    rprint("[dark_orange]🛜 LLM context:[/dark_orange]")
+    print(f"Gateway: {GATEWAY_URL}")
+    print(f"Model  : {ASSESSMENT_AGENT_MODEL_NAME}")
     rprint("[dark_orange]🤖 Assemble the agent.[/dark_orange]")
     agent = assemble_agent()
     node_names = set(agent.nodes.keys())
