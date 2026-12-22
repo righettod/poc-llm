@@ -152,7 +152,7 @@ Authenticated
 
 ## What to do
 
-For each parameter of the baseline request, send a request in which you replace the current parameter value by `<script src='//righettod.eu/js-remote-load-test.js'></script>`.
+For each parameter of the baseline request, send a request in which you replace the current parameter value by `<script src='//righettod.eu/payloads/js-remote-load-test.js'></script>`.
 
 ## What to look for
 
@@ -174,7 +174,7 @@ Send the baseline request. The XSS payload may have been stored by an earlier as
 
 ## What to look for
 
-If the response contains `<script src='//righettod.eu/js-remote-load-test.js'></script>` (or an escaped variant such as `<script src='\/\/righettod.eu\/js-remote-load-test.js'>` or `\u003cscript src=...`) then raise a finding because there is a potential XSS vulnerability of type stored.
+If the response contains `<script src='//righettod.eu/payloads/js-remote-load-test.js'></script>` (or an escaped variant such as `<script src='\/\/righettod.eu\/payloads\/js-remote-load-test.js'>` or `\u003cscript src=...`) then raise a finding because there is a potential XSS vulnerability of type stored.
 
 # Detect technical information disclosure via the return of a stack trace
 
