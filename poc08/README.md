@@ -66,9 +66,9 @@ Connection: keep-alive
 > - In the `What to do` section, you can use the placeholder `[EXECUTED_SECURITY_TESTS_SUMMARY_PLACEHOLDER]` to insert the list of executed tests to provide the information to the model.
 
 > [!CAUTION]
-> If a test use the placeholder `[EXECUTED_SECURITY_TESTS_SUMMARY_PLACEHOLDER]` then it must be added at the end of the collection of security tests.
+> If a test use the placeholder `[EXECUTED_SECURITY_TESTS_SUMMARY_PLACEHOLDER]` then it must be added at **the end of the collection of security tests**.
 
-Security tests are defined in the file `security_tests.md`. Each test must follow this structure:
+Security tests are defined in the file [`security_tests.md`](security_tests.md). Each test must follow this structure:
 
 ```markdown
 # <Test name>
