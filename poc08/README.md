@@ -1,6 +1,6 @@
 # POC n°8
 
-> [!WARNING]
+> [!NOTE]
 > This POC is in WIP. the folder **archive** contains a version I started but for which I started with a too much complicated thing so I lost myself.
 
 ## General goals
